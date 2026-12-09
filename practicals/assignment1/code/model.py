@@ -47,9 +47,32 @@ class Attention(nn.Module):
         cos/sin contain positions up to the configured maximum context.
         See assignment.md for exact shapes, scaling and mask direction.
         """
-        raise NotImplementedError("TODO 1: Attention.forward")
+        
+    
+        B, T, C = x.shape
+        D = C // self.heads
 
+        q, k, v = self.qkv(x).chunk(3, dim=-1)
 
+        q = q.reshape(B, T, self.heads, D).transpose(1, 2)
+        k = k.reshape(B, T, self.heads, D).transpose(1, 2)
+        v = v.reshape(B, T, self.heads, D).transpose(1, 2)
+
+        q = rotate(q, cos[:T], sin[:T])
+        k = rotate(k, cos[:T], sin[:T])
+
+        scores = q @ k.transpose(-2, -1) / math.sqrt(D)
+
+        mask = torch.tril(torch.ones(T, T, device=x.device, dtype=torch.bool))
+        scores = scores.masked_fill(~mask, float("-inf"))
+
+        weights = F.softmax(scores.float(), dim=-1).to(v.dtype)
+        out = weights @ v
+
+        out = out.transpose(1, 2).contiguous().reshape(B, T, C)
+        return self.out(out)
+
+         
 class Block(nn.Module):
     def __init__(self, config):
         super().__init__()
@@ -68,7 +91,23 @@ class Block(nn.Module):
         Use self.activation to select silu (baseline) or gelu (easy variant).
         See assignment.md for the gated feed-forward equation.
         """
-        raise NotImplementedError("TODO 2: Block.forward")
+    
+        
+        x = x + self.attn(self.attn_norm(x), cos, sin)
+
+        h = self.ffn_norm(x)
+
+        gate = self.gate(h)
+        up = self.up(h)
+
+        if self.activation == "silu":
+            activated = F.silu(gate)
+        else:
+            activated = F.gelu(gate)
+
+        x = x + self.down(activated * up)
+
+        return x
 
 
 class GPT(nn.Module):
@@ -100,7 +139,31 @@ class GPT(nn.Module):
         Use the blocks, final RMSNorm and tied embedding/output weights.
         The caller already shifts the targets; do not shift them again.
         """
-        raise NotImplementedError("TODO 3: GPT.forward")
+        
+        B, T = ids.shape
+
+        x = self.embedding(ids)
+
+        cos = self.cos[:T]
+        sin = self.sin[:T]
+
+        for block in self.blocks:
+            x = block(x, cos, sin)
+
+        x = self.norm(x)
+
+        logits = F.linear(x, self.embedding.weight)
+
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(
+            logits.reshape(-1, logits.size(-1)),
+            targets.reshape(-1),
+            ignore_index=-100,
+        )
+
+        return logits, loss
+
 
     @torch.no_grad()
     def generate(self, ids, count, temperature=0.8, top_k=40, stop=None):
